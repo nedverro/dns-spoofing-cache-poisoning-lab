@@ -18,7 +18,7 @@ machine — and how it is detected and defended against.
 | Technique | Status | Idea in one line |
 |-----------|--------|------------------|
 | **DNS Spoofing (MITM)** | ✅ Done | Sit between victim and resolver (ARP poisoning) and forge DNS replies |
-| **DNS Cache Poisoning** | 🚧 In progress | Poison the resolver's cache so *every* client gets the fake answer |
+| **DNS Cache Poisoning** | ✅ Done | The forged answer is cached and keeps being served after the attack stops |
 
 ---
 
@@ -148,11 +148,53 @@ What closes the door this attack walks through:
 
 ---
 
-## Cache Poisoning (next)
+## Attack — DNS Cache Poisoning
 
-Where DNS spoofing targets a single victim on the LAN, **cache poisoning** targets the
-**resolver's cache** itself: poison it once and every client that queries it is
-redirected. Write-up and evidence coming.
+### Principle
+
+DNS spoofing (above) rewrites a single live answer: stop the attack and it stops.
+Cache poisoning goes further — the forged answer is **stored in the victim's DNS
+cache** and keeps being served after the attacker is gone, until its TTL expires or
+the cache is flushed. The setup is identical to the spoofing attack (ARP MITM +
+Ettercap `dns_spoof`); the difference is that an application-level lookup (`ping`)
+writes the answer into the Windows DNS cache, where it persists.
+
+### The proof
+
+During the attack, the victim caches `www.lab.test → 10.10.10.20` (TTL 3600 s):
+
+![Poisoned cache entry](screenshots/09-poisoned-cache-entry.png)
+
+I then **stop the attack** — Ettercap restores the ARP tables, so the attacker is no
+longer on the wire — and, *without flushing the cache*, compare two commands:
+
+![Persistence proof](screenshots/10-persistence-proof.png)
+
+- `ping www.lab.test` → **10.10.10.20** — reads the poisoned cache, with the attack
+  already stopped
+- `nslookup www.lab.test 10.10.10.10` → **10.10.10.10** — queries the resolver
+  directly, bypassing the cache
+
+Same name, two different answers: the poison lives in the cache and **survives the end
+of the attack**. That persistence is exactly what separates cache poisoning from the
+live spoofing above. A `flushdns` then restores correct resolution, confirming the
+experiment is reversible and contained:
+
+![Cache restored](screenshots/11-cache-restored.png)
+
+### Scope & limits (honest)
+
+This poisons the **client** cache (the Windows stub resolver). Poisoning the
+**recursive resolver's** cache (BIND) is out of reach in this topology: the resolver
+reaches the Internet over its NAT interface, outside the attacker's host-only segment,
+and modern BIND randomizes the source port and Transaction ID and enforces bailiwick
+checks (anti-Kaminsky). The resolver's cache is in fact DNSSEC-validated — dumping it
+shows the entry marked `; secure` with RRSIG signatures:
+
+![BIND cache secure](screenshots/12-bind-cache-secure.png)
+
+So resolver-cache poisoning is presented as analysis, and client-cache poisoning as
+the practical demonstration.
 
 ---
 
